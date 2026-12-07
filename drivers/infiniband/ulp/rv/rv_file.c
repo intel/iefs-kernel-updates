@@ -929,8 +929,10 @@ rv_jdev_find_conn(struct rv_job_dev *jdev,
 		sconn = rv_conn_match_req(conn, param, priv_data);
 		if (!sconn)
 			continue;
-		if (!kref_get_unless_zero(&conn->kref))
+		if (!kref_get_unless_zero(&conn->kref)) {
+			sconn = NULL;
 			continue;
+		}
 		break;
 	}
 	rcu_read_unlock();
