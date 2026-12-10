@@ -1670,7 +1670,8 @@ static void rv_cq_event_work(struct work_struct *work)
 
 	switch (item->event.event) {
 	case IB_EVENT_CQ_ERR:
-		if (!ib_send_cm_dreq(sconn->cm_id, &dreq_priv,
+		if (sconn->cm_id &&
+		    !ib_send_cm_dreq(sconn->cm_id, &dreq_priv,
 				     sizeof(dreq_priv))) {
 			sconn->stats.dreq_sent++;
 			trace_rv_msg_cq_event(sconn, sconn->index,
@@ -1781,7 +1782,8 @@ static void rv_qp_event_work(struct work_struct *work)
 		      sconn->state == RV_CONNECTING) &&
 		     rv_sconn_can_reconn(sconn)))
 			dreq_priv.recoverable = 1;
-		if (!ib_send_cm_dreq(sconn->cm_id, &dreq_priv,
+		if (sconn->cm_id &&
+		    !ib_send_cm_dreq(sconn->cm_id, &dreq_priv,
 				     sizeof(dreq_priv))) {
 			sconn->stats.dreq_sent++;
 			trace_rv_msg_qp_event(sconn, sconn->index,
