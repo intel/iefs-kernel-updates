@@ -1709,9 +1709,9 @@ static void rv_cq_event(struct ib_event *event, void *context)
 		cq_text = "Unkn";
 
 	rv_conn_err(sconn,
-		    "%s CQ Event received: %s: sconn index %u qp %u\n",
+		    "%s CQ Event received: %s: sconn index %u cq %p\n",
 		    cq_text, ib_event_msg(event->event), sconn->index,
-		    event->element.qp->qp_num);
+		    event->element.cq);
 
 	item = kzalloc(sizeof(*item), GFP_ATOMIC);
 	if (!item)
@@ -1724,9 +1724,9 @@ static void rv_cq_event(struct ib_event *event, void *context)
 
 fail:
 	rv_conn_err(sconn,
-		    "No mem for %s CQ Evt: %s: sconn index %u qp %u conn %p\n",
+		    "No mem for %s CQ Evt: %s: sconn index %u cq %p conn %p\n",
 		    cq_text, ib_event_msg(event->event), sconn->index,
-		    event->element.qp->qp_num, sconn->parent);
+		    event->element.cq, sconn->parent);
 	rv_conn_put(sconn->parent);
 }
 
