@@ -973,6 +973,9 @@ static void rv_rq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 	struct rv_sconn *sconn = container_of(wc->wr_cqe,
 					      struct rv_sconn, rdrain_cqe);
 
+	if (!wc->qp || wc->qp != sconn->qp)
+		return;
+
 	/*
 	 * We test RV_SCONN_DRAINING bit here only because it is possible
 	 * that this drain completion handler could come after the drain_timer
@@ -1004,6 +1007,9 @@ static void rv_sq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 {
 	struct rv_sconn *sconn = container_of(wc->wr_cqe,
 					      struct rv_sconn, sdrain_cqe);
+
+	if (!wc->qp || wc->qp != sconn->qp)
+		return;
 
 	/*
 	 * We test RV_SCONN_DRAINING bit here only because it is possible
