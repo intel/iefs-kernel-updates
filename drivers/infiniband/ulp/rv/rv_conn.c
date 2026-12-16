@@ -972,19 +972,30 @@ static void rv_rq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 {
 	struct rv_sconn *sconn = container_of(wc->wr_cqe,
 					      struct rv_sconn, rdrain_cqe);
+	unsigned long flags;
 
-	if (!wc->qp || wc->qp != sconn->qp)
+	spin_lock_irqsave(&sconn->drain_lock, flags);
+	/*
+	 * If wc->qp != sconn->qp, then this is a late drain CQE
+	 * which arrived after the drain timeout but before we have destroyed the
+	 * old QP.  In which case the drain timeout has already done rv_conn_put.
+	 * Note that once the QP is destroyed, no more CQEs should occur for that
+	 * QP, so as long as the QP exists, the sconn is still valid.
+	 */
+	if (!wc->qp || wc->qp != sconn->qp) {
+		spin_unlock_irqrestore(&sconn->drain_lock, flags);
 		return;
+	}
 
 	/*
-	 * We test RV_SCONN_DRAINING bit here only because it is possible
+	 * We test RV_SCONN_DRAINING and RQ_DRAINED bits because it is possible
 	 * that this drain completion handler could come after the drain_timer
 	 * has expired. In that case, the drain timer handler and/or the
 	 * drain_work could have cleared this bit, and released the rv_conn
-	 * object. It should be reminded that other race conditions are still
-	 * possible.
+	 * object reference which was held for the drain RQ WQE/CQE.
 	 */
-	if (test_bit(RV_SCONN_DRAINING, &sconn->flags)) {
+	if (test_bit(RV_SCONN_DRAINING, &sconn->flags) &&
+	    ! test_bit(RV_SCONN_RQ_DRAINED, &sconn->flags)) {
 		set_bit(RV_SCONN_RQ_DRAINED, &sconn->flags);
 		trace_rv_sconn_rq_drain_done(sconn, sconn->index,
 					     sconn->qp ? sconn->qp->qp_num : 0,
@@ -992,14 +1003,20 @@ static void rv_rq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 					     (u32)sconn->state, sconn->cm_id,
 					     sconn->resolver_retry_left);
 		if (test_bit(RV_SCONN_SQ_DRAINED, &sconn->flags)) {
+			/* RQ and SQ now drained, can free resources */
+			spin_unlock_irqrestore(&sconn->drain_lock, flags);
 #ifdef RV_ENABLE_DRAIN_TIMEOUT
 			del_timer_sync(&sconn->drain_timer);
 #endif
 			rv_queue_work(&sconn->drain_work);
 			return;
 		}
+		/* still waiting for SQ drain CQE or timeout */
+		spin_unlock_irqrestore(&sconn->drain_lock, flags);
 		rv_conn_put(sconn->parent);
+		return;
 	}
+	spin_unlock_irqrestore(&sconn->drain_lock, flags);
 }
 
 /* in soft IRQ context, a reference held on our behalf */
@@ -1007,19 +1024,30 @@ static void rv_sq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 {
 	struct rv_sconn *sconn = container_of(wc->wr_cqe,
 					      struct rv_sconn, sdrain_cqe);
+	unsigned long flags;
 
-	if (!wc->qp || wc->qp != sconn->qp)
+	spin_lock_irqsave(&sconn->drain_lock, flags);
+	/*
+	 * If wc->qp != sconn->qp, then this is a late drain CQE
+	 * which arrived after the drain timeout but before we have destroyed the
+	 * old QP.  In which case the drain timeout has already done rv_conn_put.
+	 * Note that once the QP is destroyed, no more CQEs should occur for that
+	 * QP, so as long as the QP exists, the sconn is still valid.
+	 */
+	if (!wc->qp || wc->qp != sconn->qp) {
+		spin_unlock_irqrestore(&sconn->drain_lock, flags);
 		return;
+	}
 
 	/*
-	 * We test RV_SCONN_DRAINING bit here only because it is possible
+	 * We test RV_SCONN_DRAINING and SQ_DRAINED bits because it is possible
 	 * that this drain completion handler could come after the drain_timer
 	 * has expired. In that case, the drain timer handler and/or the
 	 * drain_work could have cleared this bit, and released the rv_conn
-	 * object. It should be reminded that other race conditions are still
-	 * possible.
+	 * object reference which was held for the drain SQ WQE/CQE.
 	 */
-	if (test_bit(RV_SCONN_DRAINING, &sconn->flags)) {
+	if (test_bit(RV_SCONN_DRAINING, &sconn->flags) &&
+	    ! test_bit(RV_SCONN_SQ_DRAINED, &sconn->flags)) {
 		set_bit(RV_SCONN_SQ_DRAINED, &sconn->flags);
 		trace_rv_sconn_sq_drain_done(sconn, sconn->index,
 					     sconn->qp ? sconn->qp->qp_num : 0,
@@ -1027,33 +1055,51 @@ static void rv_sq_drain_done(struct ib_cq *cq, struct ib_wc *wc)
 					     (u32)sconn->state, sconn->cm_id,
 					     sconn->resolver_retry_left);
 		if (test_bit(RV_SCONN_RQ_DRAINED, &sconn->flags)) {
+			/* RQ and SQ now drained, can free resources */
+			spin_unlock_irqrestore(&sconn->drain_lock, flags);
 #ifdef RV_ENABLE_DRAIN_TIMEOUT
 			del_timer_sync(&sconn->drain_timer);
 #endif
 			rv_queue_work(&sconn->drain_work);
 			return;
 		}
+		/* still waiting for RQ drain CQE or timeout */
+		spin_unlock_irqrestore(&sconn->drain_lock, flags);
 		rv_conn_put(sconn->parent);
+		return;
 	}
+	spin_unlock_irqrestore(&sconn->drain_lock, flags);
 }
 
 #ifdef RV_ENABLE_DRAIN_TIMEOUT
 /*
  * timeout exhausted on a drain CQE callback
- * a rv_conn reference is held by the outstanding RQ and SQ drains
- * we assume we have waited long enough that CQE callback is not coming
- * and will not race with this func
+ * a rv_conn reference is held by the each of the outstanding RQ and SQ drains,
+ * so if both are still outstanding we must rv_conn_put an extra time.
+ * Otherwise the rv_conn_put in drain_work is sufficient.
+ * However, we must be careful since late drain CQE callbacks are possible
+ * and could race with this timeout or occur after it.
  */
 static void rv_sconn_drain_timeout_func(struct timer_list *timer)
 {
 	struct rv_sconn *sconn = container_of(timer, struct rv_sconn,
 					      drain_timer);
+	unsigned long flags;
+	int doput = 0;
 
 	if (!sconn->parent)
 		return;
+
+	spin_lock_irqsave(&sconn->drain_lock, flags);
+	if (test_bit(RV_SCONN_SQ_DRAINED, &sconn->flags) &&
+	    test_bit(RV_SCONN_RQ_DRAINED, &sconn->flags)) {
+		/* raced with both CQEs completing, nothing left to do here */
+		spin_unlock_irqrestore(&sconn->drain_lock, flags);
+		return;
+	}
 	if (!test_bit(RV_SCONN_SQ_DRAINED, &sconn->flags) &&
 	    !test_bit(RV_SCONN_RQ_DRAINED, &sconn->flags))
-		rv_conn_put(sconn->parent);
+		doput = 1;
 
 	if (!test_bit(RV_SCONN_RQ_DRAINED, &sconn->flags)) {
 		set_bit(RV_SCONN_RQ_DRAINED, &sconn->flags);
@@ -1069,6 +1115,9 @@ static void rv_sconn_drain_timeout_func(struct timer_list *timer)
 			    sconn->index, sconn->qp ? sconn->qp->qp_num : 0,
 			    sconn->parent);
 	}
+	spin_unlock_irqrestore(&sconn->drain_lock, flags);
+	if (doput)
+		rv_conn_put(sconn->parent);
 	rv_queue_work(&sconn->drain_work);
 }
 #endif
@@ -1152,6 +1201,7 @@ static void rv_sconn_done_disconnecting(struct rv_sconn *sconn)
 	struct rv_job_dev *jdev = sconn->parent->jdev;
 	int ret;
 	struct ib_cm_id *id;
+	unsigned long flags;
 
 	trace_rv_sconn_done_discon(sconn, sconn->index,
 				   sconn->qp ? sconn->qp->qp_num : 0,
@@ -1172,12 +1222,17 @@ static void rv_sconn_done_disconnecting(struct rv_sconn *sconn)
 	item->cm_id = sconn->cm_id;
 	sconn->cm_id = NULL;
 	item->qp = sconn->qp;
+
+	spin_lock_irqsave(&sconn->drain_lock, flags);
+	/* ensure a late drain CQE or a race with drain timeout will be a noop */
 	sconn->qp = NULL;
-	rv_queue_work(&item->destroy_work);
 
 	clear_bit(RV_SCONN_DRAINING, &sconn->flags);
 	clear_bit(RV_SCONN_RQ_DRAINED, &sconn->flags);
 	clear_bit(RV_SCONN_SQ_DRAINED, &sconn->flags);
+	spin_unlock_irqrestore(&sconn->drain_lock, flags);
+
+	rv_queue_work(&item->destroy_work);
 
 	ret = rv_create_qp(RV_INVALID, sconn, jdev);
 	if (ret) {
