@@ -677,6 +677,9 @@ int rv_drv_api_reg_mem(struct rv_user *rv,
 					       minfo->length,
 					       minfo->addr,
 					       minfo->access & ~IBV_ACCESS_RV,
+#ifdef REG_USER_MR_HAS_DMAH
+					       NULL,
+#endif
 					       &attrs.driver_udata);
 #else
 	ib_mr = ib_pd->device->reg_user_mr(ib_pd, minfo->addr, minfo->length,
@@ -705,6 +708,9 @@ int rv_drv_api_reg_mem(struct rv_user *rv,
 	ib_mr->device  = ib_pd->device;
 	ib_mr->pd      = ib_pd;
 	ib_mr->dm      = NULL;
+#ifdef REG_USER_MR_HAS_DMAH
+	ib_mr->dmah    = NULL;
+#endif
 	atomic_inc(&ib_pd->usecnt);
 	trace_rv_mr_info_reg(minfo->addr, minfo->length, minfo->access,
 			     ib_mr->lkey, ib_mr->rkey, ib_mr->iova,
