@@ -176,7 +176,7 @@ elif [[ $ID == "sles" ]]; then
 fi
 if [[ ! -d $PWD/compat/$compat_dir ]]; then
 	echo "compat directory $compat_dir is missing, cannot build"
-	exit
+	exit 1
 fi
 
 if [ $gpubuild = 'true' ]; then
